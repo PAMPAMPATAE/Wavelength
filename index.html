@@ -37,7 +37,6 @@
     button:hover { filter: brightness(1.1); transform: translateY(-1px); }
     button:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
     .btn-secondary { background: #334155; color: white; }
-    .btn-danger { background: var(--left-color); color: white; }
     .row { display: flex; gap: 10px; }
     .spectrum-box {
       display: flex; justify-content: space-between; align-items: stretch; gap: 10px; margin: 16px 0;
@@ -48,7 +47,7 @@
     }
     .left-card { background: rgba(244, 63, 94, 0.2); border: 2px solid var(--left-color); color: #fda4af; }
     .right-card { background: rgba(59, 130, 246, 0.2); border: 2px solid var(--right-color); color: #93c5fd; }
-    
+
     /* Wheel / Dial */
     .wheel-wrapper {
       position: relative; width: 100%; max-width: 500px; margin: 0 auto; aspect-ratio: 2 / 1.15;
@@ -89,7 +88,7 @@
     <label>ชื่อของคุณ (Nickname)</label>
     <input type="text" id="player-name" placeholder="ใส่ชื่อเล่น..." maxlength="15" />
     <div class="row">
-      <button onclick="createRoom()">สร้างห้องใหม่</button>
+      <button id="create-room-btn" onclick="createRoom()">สร้างห้องใหม่</button>
     </div>
     <hr style="border-color: #334155; margin: 18px 0;">
     <label>หรือเข้าห้องเพื่อนด้วยรหัสห้อง</label>
@@ -124,17 +123,11 @@
       <!-- WHEEL SVG -->
       <div class="wheel-wrapper">
         <svg viewBox="0 0 400 220" id="wheel-svg">
-          <!-- Outer Semicircle -->
           <path d="M 20 200 A 180 180 0 0 1 380 200 Z" fill="#0f172a" stroke="#334155" stroke-width="4"/>
-          <!-- Target Zones Group (Visible to Psychic & on Reveal) -->
           <g id="target-zones" class="hidden"></g>
-          <!-- Screen Cover (Visible when hidden) -->
           <path id="wheel-cover" d="M 24 200 A 176 176 0 0 1 376 200 Z" fill="#1e293b"/>
-          <!-- Degree Ticks -->
           <g id="ticks"></g>
-          <!-- Player Needles -->
           <g id="needles-layer"></g>
-          <!-- Center Pivot -->
           <circle cx="200" cy="200" r="14" fill="#f8fafc" stroke="#0f172a" stroke-width="3"/>
         </svg>
       </div>
@@ -145,15 +138,22 @@
   </div>
 </div>
 
-<!-- Firebase SDK -->
+<!-- Firebase Firestore SDK -->
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-  import { getDatabase, ref, set, get, update, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+  import {
+    getFirestore,
+    doc,
+    setDoc,
+    getDoc,
+    updateDoc,
+    onSnapshot,
+    deleteField
+  } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
   const firebaseConfig = {
     apiKey: "AIzaSyAaTW8jMvHlmA4J_mlnvQFKqXFcRkNkkzI",
     authDomain: "wavelength-71578.firebaseapp.com",
-    databaseURL: "https://wavelength-71578-default-rtdb.firebaseio.com",
     projectId: "wavelength-71578",
     storageBucket: "wavelength-71578.firebasestorage.app",
     messagingSenderId: "379629834967",
@@ -161,7 +161,7 @@
   };
 
   const app = initializeApp(firebaseConfig);
-  const db = getDatabase(app);
+  const db = getFirestore(app);
 
   // คลังการ์ดคำใบ้ภาษาไทย (105 การ์ด)
   const SPECTRUM_CARDS = [
@@ -201,6 +201,7 @@
   const COLORS = ["#38bdf8", "#f43f5e", "#4ade80", "#fbbf24", "#c084fc", "#fb923c", "#2dd4bf", "#f472b6"];
 
   let currentRoom = null;
+  let unsubscribeRoom = null;
   let playerId = localStorage.getItem("wl_player_id") || ("p_" + Math.random().toString(36).substr(2, 9));
   localStorage.setItem("wl_player_id", playerId);
   let myLocalGuess = 90;
@@ -222,32 +223,57 @@
     ticksGroup.appendChild(line);
   }
 
+  function generateRoomCode() {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let out = "";
+    for (let i = 0; i < 4; i++) {
+      out += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return out;
+  }
+
   window.createRoom = async () => {
     const name = document.getElementById("player-name").value.trim();
     if (!name) return alert("กรุณาใส่ชื่อของคุณก่อนครับ");
 
-    const code = Math.random().toString(36).substring(2, 6).toUpperCase();
-    const card = SPECTRUM_CARDS[Math.floor(Math.random() * SPECTRUM_CARDS.length)];
-    const targetAngle = Math.floor(Math.random() * 140) + 20;
+    const btn = document.getElementById("create-room-btn");
+    btn.disabled = true;
 
-    const initialData = {
-      code,
-      hostId: playerId,
-      round: 1,
-      phase: "CLUE",
-      psychicId: playerId,
-      cardLeft: card[0],
-      cardRight: card[1],
-      targetAngle,
-      clue: "",
-      players: {
-        [playerId]: { name, score: 0, color: COLORS[0], order: 1 }
-      },
-      guesses: {}
-    };
+    try {
+      let code = generateRoomCode();
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const snap = await getDoc(doc(db, "rooms", code));
+        if (!snap.exists()) break;
+        code = generateRoomCode();
+      }
 
-    await set(ref(db, `rooms/${code}`), initialData);
-    enterRoom(code);
+      const card = SPECTRUM_CARDS[Math.floor(Math.random() * SPECTRUM_CARDS.length)];
+      const targetAngle = Math.floor(Math.random() * 140) + 20;
+
+      const initialData = {
+        code,
+        hostId: playerId,
+        round: 1,
+        phase: "CLUE",
+        psychicId: playerId,
+        cardLeft: card[0],
+        cardRight: card[1],
+        targetAngle,
+        clue: "",
+        players: {
+          [playerId]: { name, score: 0, color: COLORS[0], order: 1 }
+        },
+        guesses: {}
+      };
+
+      await setDoc(doc(db, "rooms", code), initialData);
+      enterRoom(code);
+    } catch (err) {
+      console.error("Create room error:", err);
+      alert("สร้างห้องไม่สำเร็จ: " + err.message);
+    } finally {
+      btn.disabled = false;
+    }
   };
 
   window.joinRoom = async () => {
@@ -255,24 +281,33 @@
     const code = document.getElementById("room-code-input").value.trim().toUpperCase();
     if (!name || code.length !== 4) return alert("กรุณาใส่ชื่อและรหัสห้อง 4 ตัวให้ครบ");
 
-    const roomRef = ref(db, `rooms/${code}`);
-    const snap = await get(roomRef);
-    if (!snap.exists()) return alert("ไม่พบห้องนี้ กรุณาตรวจสอบรหัสอีกครั้ง");
+    try {
+      const roomRef = doc(db, "rooms", code);
+      const snap = await getDoc(roomRef);
+      if (!snap.exists()) return alert("ไม่พบห้องนี้ กรุณาตรวจสอบรหัสอีกครั้ง");
 
-    const data = snap.val();
-    const existingPlayers = data.players || {};
-    if (!existingPlayers[playerId]) {
-      const count = Object.keys(existingPlayers).length;
-      await set(ref(db, `rooms/${code}/players/${playerId}`), {
-        name,
-        score: 0,
-        color: COLORS[count % COLORS.length],
-        order: count + 1
-      });
-    } else {
-      await update(ref(db, `rooms/${code}/players/${playerId}`), { name });
+      const data = snap.data();
+      const existingPlayers = data.players || {};
+      if (!existingPlayers[playerId]) {
+        const count = Object.keys(existingPlayers).length;
+        await updateDoc(roomRef, {
+          [`players.${playerId}`]: {
+            name,
+            score: 0,
+            color: COLORS[count % COLORS.length],
+            order: count + 1
+          }
+        });
+      } else {
+        await updateDoc(roomRef, {
+          [`players.${playerId}.name`]: name
+        });
+      }
+      enterRoom(code);
+    } catch (err) {
+      console.error("Join room error:", err);
+      alert("เข้าห้องไม่สำเร็จ: " + err.message);
     }
-    enterRoom(code);
   };
 
   function enterRoom(code) {
@@ -281,9 +316,10 @@
     document.getElementById("game-screen").classList.remove("hidden");
     document.getElementById("display-room-code").innerText = code;
 
-    onValue(ref(db, `rooms/${code}`), (snapshot) => {
-      const data = snapshot.val();
-      if (!data) return;
+    if (unsubscribeRoom) unsubscribeRoom();
+    unsubscribeRoom = onSnapshot(doc(db, "rooms", code), (snapshot) => {
+      if (!snapshot.exists()) return;
+      const data = snapshot.data();
       roomDataCache = data;
       renderGame(data);
     });
@@ -408,9 +444,9 @@
     const g = document.getElementById("target-zones");
     g.innerHTML = "";
     const zones = [
-      { halfWidth: 26, color: "#fbbf24", label: "2" },
-      { halfWidth: 16, color: "#fb923c", label: "3" },
-      { halfWidth: 6,  color: "#ef4444", label: "4" }
+      { halfWidth: 26, color: "#fbbf24" },
+      { halfWidth: 16, color: "#fb923c" },
+      { halfWidth: 6,  color: "#ef4444" }
     ];
 
     zones.forEach(z => {
@@ -495,18 +531,22 @@
   window.submitClue = async () => {
     const clue = document.getElementById("clue-input").value.trim();
     if (!clue) return alert("กรุณาพิมพ์คำใบ้ก่อนส่งครับ");
-    await update(ref(db, `rooms/${currentRoom}`), {
+    await updateDoc(doc(db, "rooms", currentRoom), {
       clue,
       phase: "GUESS"
     });
   };
 
   window.lockMyGuess = async () => {
-    await set(ref(db, `rooms/${currentRoom}/guesses/${playerId}`), myLocalGuess);
+    await updateDoc(doc(db, "rooms", currentRoom), {
+      [`guesses.${playerId}`]: myLocalGuess
+    });
   };
 
   window.unlockMyGuess = async () => {
-    await set(ref(db, `rooms/${currentRoom}/guesses/${playerId}`), null);
+    await updateDoc(doc(db, "rooms", currentRoom), {
+      [`guesses.${playerId}`]: deleteField()
+    });
   };
 
   window.revealAnswers = async () => {
@@ -519,11 +559,11 @@
     Object.entries(guesses).forEach(([pid, angle]) => {
       if (players[pid]) {
         const gained = calculatePoints(data.targetAngle, angle);
-        updates[`players/${pid}/score`] = (players[pid].score || 0) + gained;
+        updates[`players.${pid}.score`] = (players[pid].score || 0) + gained;
       }
     });
 
-    await update(ref(db, `rooms/${currentRoom}`), updates);
+    await updateDoc(doc(db, "rooms", currentRoom), updates);
   };
 
   window.nextRound = async () => {
@@ -536,7 +576,7 @@
     const card = SPECTRUM_CARDS[Math.floor(Math.random() * SPECTRUM_CARDS.length)];
     const targetAngle = Math.floor(Math.random() * 140) + 20;
 
-    await update(ref(db, `rooms/${currentRoom}`), {
+    await updateDoc(doc(db, "rooms", currentRoom), {
       round: (data.round || 1) + 1,
       phase: "CLUE",
       psychicId: nextPsychicId,
@@ -544,7 +584,7 @@
       cardRight: card[1],
       targetAngle,
       clue: "",
-      guesses: null
+      guesses: {}
     });
   };
 </script>
